@@ -227,6 +227,17 @@ build_final_gcc() {
 build_gdb() {
   log "Stage 6/6: GDB"
   mkdir -p -- "${BUILD_DIR}/gdb"
+  local -a gdb_deps=()
+  local host_deps="${REPO_ROOT}/.sources/host-deps"
+  if [ -f "${host_deps}/lib/libgmp.a" ] && [ -f "${host_deps}/lib/libmpfr.a" ]; then
+    gdb_deps=(
+      --with-gmp="${host_deps}"
+      --with-mpfr="${host_deps}"
+      --with-mpc="${host_deps}"
+      --with-libgmp-prefix="${host_deps}"
+      --with-libmpfr-prefix="${host_deps}"
+    )
+  fi
   (
     cd "${BUILD_DIR}/gdb"
     "${GDB_SRC}/configure" \
@@ -235,7 +246,7 @@ build_gdb() {
       --with-lzma=no --with-expat=yes --with-guile=no \
       --disable-werror --disable-sim \
       --disable-binutils --disable-ld --disable-gas --disable-gprof \
-      CFLAGS="-std=gnu99"
+      "${gdb_deps[@]}"
     make -j"${NDS_MAKE_JOBS}" all
     make install
   )
@@ -311,6 +322,15 @@ main() {
   fetch_sources
   prepare_gcc_prerequisites
   prepare_dirs
+
+  # Host GCC 15 defaults to C23, which turns readline's old signal handlers
+  # into hard errors; binutils and GDB are happy with GNU C17.
+  export CFLAGS="${CFLAGS:--O2 -std=gnu17}"
+  if [ -x "${REPO_ROOT}/.sources/host-deps/bin/makeinfo" ]; then
+    export PATH="${REPO_ROOT}/.sources/host-deps/bin:${PATH}"
+  elif ! command -v makeinfo >/dev/null 2>&1; then
+    warn "makeinfo not found; binutils/GDB documentation build may fail"
+  fi
 
   export PATH="${PREFIX}/bin:${PATH}"
 
