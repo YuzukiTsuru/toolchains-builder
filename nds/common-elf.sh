@@ -26,11 +26,12 @@
 #   NDS_BUILD_ROOT        build tree (default: <repo>/build)
 #   NDS_OUTPUT_DIR        install root (default: <repo>/output)
 #   NDS_PREFIX            override the per-toolchain install prefix
-#   NDS_MAKE_JOBS         parallel make jobs (default: nproc)
+#   NDS_MAKE_JOBS         parallel make jobs (default: CPU count)
 #   NDS_KEEP_BUILD        0 removes each stage's build tree after install (default: 1)
 #   NDS_CLEAN             1 removes the build tree and install prefix first (default: 0)
-#   NDS_DOWNLOAD_PREREQ   auto|0|1, run gcc/contrib/download_prerequisites
+#   NDS_DOWNLOAD_PREREQ   auto|0|1, build static host GMP/MPFR/MPC
 #                         (default: auto, i.e. only when system GMP/MPFR/MPC are absent)
+#   NDS_HOST_DEPS_PREFIX  host GMP/MPFR/MPC prefix (default: <repo>/.sources/host-deps)
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -43,14 +44,15 @@ if [ -z "${TOOLCHAIN_NAME:-}" ] || [ -z "${TARGET:-}" ] || [ -z "${ARCH:-}" ] ||
   exit 1
 fi
 
-abspath() { realpath -m -- "$1"; }
+# shellcheck source=common-host.sh
+source "${NDS_SCRIPT_DIR}/common-host.sh"
 
 NDS_BRANCH="${NDS_BRANCH:-ast-v5_2_2-release-v5}"
 NDS_REPO_URL="${NDS_REPO_URL:-https://github.com/andestech/nds-gnu-toolchain.git}"
 NDS_SRC_DIR="$(abspath "${NDS_SRC_DIR:-${REPO_ROOT}/.sources/nds-gnu-toolchain}")"
 NDS_BUILD_ROOT="$(abspath "${NDS_BUILD_ROOT:-${REPO_ROOT}/build}")"
 NDS_OUTPUT_DIR="$(abspath "${NDS_OUTPUT_DIR:-${REPO_ROOT}/output}")"
-NDS_MAKE_JOBS="${NDS_MAKE_JOBS:-$(nproc)}"
+NDS_MAKE_JOBS="${NDS_MAKE_JOBS:-$(nds_default_jobs)}"
 NDS_KEEP_BUILD="${NDS_KEEP_BUILD:-1}"
 NDS_CLEAN="${NDS_CLEAN:-0}"
 NDS_DOWNLOAD_PREREQ="${NDS_DOWNLOAD_PREREQ:-auto}"
@@ -69,7 +71,7 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 require_tools() {
   local tool
-  for tool in git make tar realpath; do
+  for tool in git make tar curl; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
   done
 }
@@ -100,30 +102,7 @@ fetch_sources() {
 }
 
 prepare_gcc_prerequisites() {
-  local need=0
-  if [ -d "${GCC_SRC}/gmp" ] && [ -d "${GCC_SRC}/mpfr" ] && [ -d "${GCC_SRC}/mpc" ]; then
-    log "GCC prerequisites already present in the source tree"
-    return
-  fi
-
-  case "${NDS_DOWNLOAD_PREREQ}" in
-    1) need=1 ;;
-    0) need=0 ;;
-    auto)
-      if printf '#include <gmp.h>\n#include <mpfr.h>\n#include <mpc.h>\n' | \
-           "${CC:-cc}" -E -x c - >/dev/null 2>&1; then
-        log "Using system GMP/MPFR/MPC"
-      else
-        need=1
-      fi
-      ;;
-    *) die "NDS_DOWNLOAD_PREREQ must be auto, 0 or 1 (got '${NDS_DOWNLOAD_PREREQ}')" ;;
-  esac
-
-  if [ "${need}" = 1 ]; then
-    log "Downloading GCC prerequisites (GMP/MPFR/MPC/ISL)"
-    ( cd "${GCC_SRC}" && ./contrib/download_prerequisites )
-  fi
+  nds_prepare_host_deps
 }
 
 prepare_dirs() {
@@ -146,9 +125,11 @@ build_binutils() {
   (
     cd "${BUILD_DIR}/binutils"
     "${BINUTILS_SRC}/configure" \
+      ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
       --target="${TARGET}" --prefix="${PREFIX}" --with-arch="${ARCH}" \
       --with-curses --disable-nls --disable-tui --with-python=no --with-lzma=no \
       --with-expat=yes --with-guile=no --enable-plugins --disable-werror \
+      --with-system-zlib \
       --enable-deterministic-archives --disable-gdb --disable-sim \
       --enable-multilib --with-multilib-list=dsp
     make -j"${NDS_MAKE_JOBS}" all
@@ -163,9 +144,11 @@ build_bootstrap_gcc() {
   (
     cd "${BUILD_DIR}/bootstrap-gcc"
     "${GCC_SRC}/configure" \
+      ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
+      ${NDS_HOST_DEPS_GCC_ARGS[@]+"${NDS_HOST_DEPS_GCC_ARGS[@]}"} \
       --prefix="${PREFIX}" --with-arch="${ARCH}" --with-tune="${CPU}" --target="${TARGET}" \
       --disable-nls --enable-languages=c --enable-lto \
-      --enable-Os-default-ex9=yes --enable-gp-insn-relax-default=yes \
+      --enable-Os-default-ex9=yes --enable-gp-insn-relax-default=yes --with-system-zlib \
       --enable-error-on-no-atomic=yes --disable-tls \
       --enable-multilib --with-multilib-list=dsp \
       --with-newlib --with-abi="${ABI}" --disable-werror \
@@ -184,7 +167,8 @@ build_newlib() {
   mkdir -p -- "${BUILD_DIR}/newlib"
   (
     cd "${BUILD_DIR}/newlib"
-    "${NEWLIB_SRC}/configure" --prefix="${PREFIX}" --target="${TARGET}" \
+    "${NEWLIB_SRC}/configure" ${NDS_BUILD_ARGS[@]+"${NDS_BUILD_ARGS[@]}"} \
+      --prefix="${PREFIX}" --target="${TARGET}" --with-system-zlib \
       CFLAGS_FOR_TARGET="-O2 -ffunction-sections -fdata-sections -mstrict-align"
     make -j"${NDS_MAKE_JOBS}" all
     make install
@@ -198,9 +182,11 @@ build_final_gcc() {
   (
     cd "${BUILD_DIR}/final-gcc"
     "${GCC_SRC}/configure" \
+      ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
+      ${NDS_HOST_DEPS_GCC_ARGS[@]+"${NDS_HOST_DEPS_GCC_ARGS[@]}"} \
       --prefix="${PREFIX}" --with-arch="${ARCH}" --with-tune="${CPU}" --target="${TARGET}" \
       --disable-nls --enable-languages=c,c++ --enable-lto --with-abi="${ABI}" \
-      --enable-Os-default-ex9=yes --enable-gp-insn-relax-default=yes \
+      --enable-Os-default-ex9=yes --enable-gp-insn-relax-default=yes --with-system-zlib \
       --enable-error-on-no-atomic=yes --disable-tls \
       --enable-multilib --with-multilib-list=dsp \
       --with-newlib --disable-shared --enable-threads=single \
@@ -217,26 +203,17 @@ build_final_gcc() {
 build_gdb() {
   log "Stage 5/5: GDB"
   mkdir -p -- "${BUILD_DIR}/gdb"
-  local -a gdb_deps=()
-  local host_deps="${REPO_ROOT}/.sources/host-deps"
-  if [ -f "${host_deps}/lib/libgmp.a" ] && [ -f "${host_deps}/lib/libmpfr.a" ]; then
-    gdb_deps=(
-      --with-gmp="${host_deps}"
-      --with-mpfr="${host_deps}"
-      --with-mpc="${host_deps}"
-      --with-libgmp-prefix="${host_deps}"
-      --with-libmpfr-prefix="${host_deps}"
-    )
-  fi
   (
     cd "${BUILD_DIR}/gdb"
     "${GDB_SRC}/configure" \
+      ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
+      ${NDS_HOST_DEPS_GDB_ARGS[@]+"${NDS_HOST_DEPS_GDB_ARGS[@]}"} \
       --target="${TARGET}" --prefix="${PREFIX}" --with-arch="${ARCH}" \
       --with-curses --disable-nls --enable-tui --with-python=no \
       --with-lzma=no --with-expat=yes --with-guile=no \
+      --with-system-zlib \
       --disable-werror --enable-sim \
-      --disable-binutils --disable-ld --disable-gas --disable-gprof \
-      "${gdb_deps[@]}"
+      --disable-binutils --disable-ld --disable-gas --disable-gprof
     make -j"${NDS_MAKE_JOBS}" all
     make install
   )
@@ -305,8 +282,10 @@ main() {
   prepare_dirs
 
   # Host GCC 15 defaults to C23, which turns readline's old signal handlers
-  # into hard errors; binutils and GDB are happy with GNU C17.
-  export CFLAGS="${CFLAGS:--O2 -std=gnu17}"
+  # into hard errors; binutils and GDB are happy with GNU C17.  Clang 16+
+  # makes implicit function declarations an error in C99 and later, which
+  # trips the older sources on macOS, so keep that diagnostic a warning.
+  export CFLAGS="${CFLAGS:--O2 -std=gnu17} -Wno-error=implicit-function-declaration"
   if [ -x "${REPO_ROOT}/.sources/host-deps/bin/makeinfo" ]; then
     export PATH="${REPO_ROOT}/.sources/host-deps/bin:${PATH}"
   elif ! command -v makeinfo >/dev/null 2>&1; then

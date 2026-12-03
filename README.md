@@ -39,9 +39,12 @@ options and a GDB with the simulator enabled. It installs to
 
 ### Requirements
 
-Ubuntu 22.04 (GCC 11) is the tested host. Newer hosts may compile the
-toolchain sources with stricter defaults; if you hit that, build inside an
-Ubuntu 22.04 container.
+Linux x86_64, Linux arm64 and macOS arm64 (Apple Silicon) are supported
+hosts; the CI matrix builds on Ubuntu 22.04, Ubuntu 22.04 arm64 and macOS 15.
+Newer hosts may compile the toolchain sources with stricter defaults; if you
+hit that, build inside an Ubuntu 22.04 container.
+
+On Debian/Ubuntu:
 
 ```sh
 sudo apt-get install -y --no-install-recommends \
@@ -49,6 +52,52 @@ sudo apt-get install -y --no-install-recommends \
   libexpat1-dev libgmp-dev libmpc-dev libmpfr-dev libncurses-dev \
   libtool m4 patch patchutils python3 texinfo wget zlib1g-dev zstd
 ```
+
+On macOS, install the Xcode command line tools and the Homebrew packages the
+build needs. glibc requires GNU make 4, while Xcode ships 3.81:
+
+```sh
+brew install autoconf automake bc bison flex gawk gperf gnu-sed libtool \
+  patchutils texinfo make flock zstd
+
+export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$(brew --prefix gawk)/libexec/gnubin:$PATH"
+export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix bc)/bin:$(brew --prefix m4)/bin:$PATH"
+export MAKE="$(brew --prefix make)/libexec/gnubin/make"
+export GNUMAKE="${MAKE}"
+ulimit -n 65536 || true
+```
+
+A glibc build must run on a case-sensitive filesystem: glibc creates both
+`.os` and `.oS` objects, and the Linux UAPI headers contain names such as
+`ipt_ecn.h`/`ipt_ECN.h`, which collide on the default APFS volume. The CI
+jobs mount a case-sensitive sparse image and keep the source checkouts, build
+trees and install trees on it. The same can be done locally:
+
+```sh
+hdiutil create -type SPARSE -fs "Case-sensitive APFS" -size 60g \
+  -volname cs-build /tmp/cs-build.sparseimage
+mkdir -p /tmp/cs-root
+hdiutil attach /tmp/cs-build.sparseimage -mountpoint /tmp/cs-root
+
+export NDS_SRC_DIR=/tmp/cs-root/sources/nds-gnu-toolchain
+export NDS_BUILD_ROOT=/tmp/cs-root/build
+export NDS_OUTPUT_DIR=/tmp/cs-root/output
+export NDS_HOST_DEPS_PREFIX=/tmp/cs-root/host-deps
+./nds/build-nds32le-linux-glibc-v5d.sh
+
+hdiutil detach /tmp/cs-root
+```
+
+The xuantie scripts take the equivalent `XUANTIE_SRC_DIR`,
+`XUANTIE_BUILD_ROOT`, `XUANTIE_OUTPUT_DIR` and `XUANTIE_HOST_DEPS_PREFIX`
+variables.
+
+If the system has no GMP/MPFR/MPC development headers (typical on macOS),
+the scripts build static copies under `.sources/host-deps/`, so the installed
+toolchain does not depend on Homebrew libraries at runtime.  The 2019
+`config.guess` in GCC 10.4 misdetects arm64 macOS, so the scripts pass the
+canonical `aarch64-apple-darwin` triplet to configure explicitly.
 
 ### Build
 
@@ -82,10 +131,11 @@ anywhere.
 | `NDS_BUILD_ROOT` | `build` | build trees |
 | `NDS_OUTPUT_DIR` | `output` | install root |
 | `NDS_PREFIX` | `output/<toolchain-name>` | override install prefix |
-| `NDS_MAKE_JOBS` | `nproc` | parallel make jobs |
+| `NDS_MAKE_JOBS` | CPU count | parallel make jobs (`nproc` or `sysctl`) |
 | `NDS_KEEP_BUILD` | `1` | `0` deletes each stage's build tree after install |
 | `NDS_CLEAN` | `0` | `1` deletes the build tree and prefix first |
-| `NDS_DOWNLOAD_PREREQ` | `auto` | `auto`/`0`/`1`: use system GMP/MPFR/MPC or download them |
+| `NDS_DOWNLOAD_PREREQ` | `auto` | `auto`/`0`/`1`: use system GMP/MPFR/MPC or build static host copies |
+| `NDS_HOST_DEPS_PREFIX` | `.sources/host-deps` | static host GMP/MPFR/MPC prefix |
 | `NDS_MUSL_VERSION` | `1.2.4` | musl release used by the musl scripts |
 | `NDS_MUSL_URL` | musl.libc.org release URL | musl source tarball |
 | `NDS_MUSL_SHA256` | built-in 1.2.4 hash | expected tarball SHA256 (empty disables the check) |
@@ -104,9 +154,11 @@ NDS_KEEP_BUILD=0 \
 ### CI
 
 `.github/workflows/nds-toolchain.yml` builds
-`nds32le-linux-glibc-v5d` by default in a matrix on `ubuntu-22.04` (the other
-scripts stay available and can be selected manually). It runs on pushes that
-touch `nds/`, on pull requests, and on manual dispatch:
+`nds32le-linux-glibc-v5d` by default on three hosts: `ubuntu-22.04`
+(`linux-x86_64`), `ubuntu-22.04-arm` (`linux-arm64`) and `macos-15`
+(`macos-arm64`). The other scripts stay available and can be selected
+manually. It runs on pushes that touch `nds/`, on pull requests, and on
+manual dispatch:
 
 - `branch`: upstream branch or tag to build (default
   `ast-v5_2_2-release-v5`)
@@ -116,22 +168,24 @@ touch `nds/`, on pull requests, and on manual dispatch:
 - `release_tag`: release to publish (default `nds-latest`; empty = build
   artifacts only)
 
-Each job uploads a `zstd` tarball, its SHA-256 and a small metadata JSON as
-workflow artifacts.
+Every selected toolchain is built for all three hosts. Each job uploads a
+`zstd` tarball named
+`<toolchain>-<branch>-<host>.tar.zst`, its SHA-256 and a per-host metadata
+JSON as workflow artifacts.
 
 ### Releases and manifest
 
 Manual runs publish to the rolling `nds-latest` release by default; pushing
 a tag named `nds-*` publishes to that tag instead. A run that builds several
 toolchains publishes them together; separate runs publishing to the same tag
-merge their entries by toolchain name, so glibc and musl can be published
-incrementally.
+merge their entries by toolchain name and host, so glibc and musl can be
+published incrementally.
 
 Every release contains:
 
-- `<toolchain>-<branch>.tar.zst` and `.sha256`
-- `<toolchain>.json` metadata
-- `manifest.json` listing every toolchain in the release
+- `<toolchain>-<branch>-<host>.tar.zst` and `.sha256`
+- `<toolchain>-<host>.json` metadata
+- `manifest.json` listing every toolchain/host pair in the release
 
 Stable manifest URL:
 
@@ -146,12 +200,12 @@ https://github.com/<owner>/<repo>/releases/latest/download/manifest.json
 ```
 
 The manifest contains the release tag, upstream branch, generation time and
-one entry per toolchain with target/arch/ABI/libc, source commit, file name,
-SHA-256, byte size and direct download URL:
+one entry per toolchain and host with target/arch/ABI/libc, source commit,
+file name, SHA-256, byte size and direct download URL:
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "generated_at": "2026-11-25T12:00:00Z",
   "release": {
     "tag": "nds-latest",
@@ -165,16 +219,17 @@ SHA-256, byte size and direct download URL:
   "toolchains": [
     {
       "name": "nds32le-linux-glibc-v5d",
+      "host": "linux-x86_64",
       "target": "riscv32-linux",
       "arch": "rv32imafdcxandes",
       "abi": "ilp32d",
       "libc": "glibc 2.35",
       "branch": "ast-v5_2_2-release-v5",
       "commit": "f73a8e2d655081707cdf0d9acd37d048987307ee",
-      "file": "nds32le-linux-glibc-v5d-ast-v5_2_2-release-v5.tar.zst",
+      "file": "nds32le-linux-glibc-v5d-ast-v5_2_2-release-v5-linux-x86_64.tar.zst",
       "sha256": "...",
       "size": 462000000,
-      "url": "https://github.com/<owner>/<repo>/releases/download/nds-latest/nds32le-linux-glibc-v5d-ast-v5_2_2-release-v5.tar.zst"
+      "url": "https://github.com/<owner>/<repo>/releases/download/nds-latest/nds32le-linux-glibc-v5d-ast-v5_2_2-release-v5-linux-x86_64.tar.zst"
     }
   ]
 }
@@ -250,9 +305,22 @@ The script clones the build system and submodules into
 compiles C and C++ test programs. The installed tree is relocatable like the
 nds trees.
 
+The host requirements are the same as for the nds toolchains (see
+"Requirements" above): the Debian/Ubuntu packages, or on macOS the Homebrew
+packages plus GNU make 4 and `flock`.  A glibc build must run on a
+case-sensitive filesystem; the CI jobs mount a case-sensitive sparse image
+and keep the source checkouts, build trees and install trees on it (see the
+`NDS_*` variables in the example above).  The vendor build system invokes
+`flock` directly, so `brew install flock` is required on macOS.
+
 If the host has no GMP/MPFR/MPC development headers (or no `makeinfo`), the
 script builds static host copies into `.sources/host-deps/` and points GCC and
-GDB at them; the CI workflow installs the distribution packages instead.
+GDB at them.  The Linux CI jobs install the distribution packages instead;
+the macOS jobs let the script build the static copies, so the packaged
+toolchain does not depend on Homebrew libraries.
+On arm64 macOS the scripts pass the canonical `aarch64-apple-darwin` build
+and host triplets to the component configures, because the `config.guess`
+copies in the older vendor submodules report `arm-apple-darwin`.
 
 ### Environment variables
 
@@ -264,7 +332,7 @@ GDB at them; the CI workflow installs the distribution packages instead.
 | `XUANTIE_BUILD_ROOT` | `build` | build trees |
 | `XUANTIE_OUTPUT_DIR` | `output` | install root |
 | `XUANTIE_PREFIX` | `output/<toolchain-name>` | override install prefix |
-| `XUANTIE_MAKE_JOBS` | `nproc` | parallel make jobs |
+| `XUANTIE_MAKE_JOBS` | CPU count | parallel make jobs (`nproc` or `sysctl`) |
 | `XUANTIE_KEEP_BUILD` | `1` | `0` deletes the build tree after install |
 | `XUANTIE_CLEAN` | `0` | `1` deletes the build tree and prefix first |
 | `XUANTIE_DOWNLOAD_PREREQ` | `auto` | `auto`/`0`/`1`: use system GMP/MPFR/MPC or build them |
@@ -290,12 +358,15 @@ XUANTIE_BINUTILS_REF=xuantie-binutils-gdb-2.42 \
 ### CI
 
 `.github/workflows/xuantie-toolchain.yml` mirrors the nds workflow. It builds
-`xuantie64-elf-v3.4.1` by default on pushes that touch `xuantie/`, and accepts
-a space-separated `toolchains` list on manual dispatch (for example all six
-names). Manual runs publish to the rolling `xuantie-latest` release by
-default; tags named `xuantie-*` publish to that tag. The release contains the
-`tar.zst` packages, their SHA-256 files, per-toolchain JSON metadata and a
-merged `manifest.json`.
+`xuantie64-elf-v3.4.1` by default on `linux-x86_64` (`ubuntu-22.04`),
+`linux-arm64` (`ubuntu-22.04-arm`) and `macos-arm64` (`macos-15`) on pushes
+that touch `xuantie/`, and accepts a space-separated `toolchains` list on
+manual dispatch (for example all six names). Every selected toolchain is
+built for all three hosts. Manual runs publish to the
+rolling `xuantie-latest` release by default; tags named `xuantie-*` publish
+to that tag. The release contains the `<toolchain>-<host>.tar.zst` packages,
+their SHA-256 files, per-toolchain/host JSON metadata and a merged
+`manifest.json`.
 
 Stable manifest URL:
 
