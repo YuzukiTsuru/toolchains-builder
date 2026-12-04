@@ -124,6 +124,11 @@ build_binutils() {
   mkdir -p -- "${BUILD_DIR}/binutils"
   (
     cd "${BUILD_DIR}/binutils"
+    if [ "$(uname -s)" = Darwin ]; then
+      # The Andes RISC-V backend uses BSD's uint type, which the macOS SDK
+      # does not declare; force-include the compatibility typedef.
+      export CFLAGS="${CFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin-uint.h"
+    fi
     "${BINUTILS_SRC}/configure" \
       ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
       --target="${TARGET}" --prefix="${PREFIX}" --with-arch="${ARCH}" \

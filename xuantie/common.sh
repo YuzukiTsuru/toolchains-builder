@@ -379,7 +379,9 @@ prepare_host_deps() {
         fi
         local header
         for header in /usr/include/expat.h /usr/include/expat_external.h; do
-          [ -f "${header}" ] && cp -a -- "${header}" "${p}/include/"
+          if [ -f "${header}" ]; then
+            cp -a -- "${header}" "${p}/include/"
+          fi
         done
       fi
     fi
