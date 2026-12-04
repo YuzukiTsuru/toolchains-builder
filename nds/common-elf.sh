@@ -124,11 +124,6 @@ build_binutils() {
   mkdir -p -- "${BUILD_DIR}/binutils"
   (
     cd "${BUILD_DIR}/binutils"
-    if [ "$(uname -s)" = Darwin ]; then
-      # The Andes RISC-V backend uses BSD's uint type, which the macOS SDK
-      # does not declare; force-include the compatibility typedef.
-      export CFLAGS="${CFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin-uint.h"
-    fi
     "${BINUTILS_SRC}/configure" \
       ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
       --target="${TARGET}" --prefix="${PREFIX}" --with-arch="${ARCH}" \
@@ -291,6 +286,10 @@ main() {
   # makes implicit function declarations an error in C99 and later, which
   # trips the older sources on macOS, so keep that diagnostic a warning.
   export CFLAGS="${CFLAGS:--O2 -std=gnu17} -Wno-error=implicit-function-declaration"
+  if [ "$(uname -s)" = Darwin ]; then
+    # Supply ssize_t and uint to host sources that assume Linux headers.
+    export CFLAGS="${CFLAGS} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
+  fi
   if [ -x "${REPO_ROOT}/.sources/host-deps/bin/makeinfo" ]; then
     export PATH="${REPO_ROOT}/.sources/host-deps/bin:${PATH}"
   elif ! command -v makeinfo >/dev/null 2>&1; then

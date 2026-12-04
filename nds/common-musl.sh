@@ -183,11 +183,6 @@ build_binutils() {
   mkdir -p -- "${BUILD_DIR}/binutils"
   (
     cd "${BUILD_DIR}/binutils"
-    if [ "$(uname -s)" = Darwin ]; then
-      # The Andes RISC-V backend uses BSD's uint type, which the macOS SDK
-      # does not declare; force-include the compatibility typedef.
-      export CFLAGS="${CFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin-uint.h"
-    fi
     "${BINUTILS_SRC}/configure" \
       ${NDS_HOST_ARGS[@]+"${NDS_HOST_ARGS[@]}"} \
       --target="${TARGET}" --prefix="${PREFIX}" --with-arch="${ARCH}" \
@@ -304,7 +299,7 @@ build_gdb() {
       --with-system-zlib \
       --disable-werror --disable-sim \
       --disable-binutils --disable-ld --disable-gas --disable-gprof \
-      CFLAGS="-std=gnu99 -Wno-error=implicit-function-declaration"
+      CFLAGS="${CFLAGS} -std=gnu99"
     make -j"${NDS_MAKE_JOBS}" all
     make install
   )
@@ -376,6 +371,16 @@ main() {
   fetch_musl
   prepare_gcc_prerequisites
   prepare_dirs
+
+  # Host GCC 15 defaults to C23, which turns older constructs into hard
+  # errors; keep the host tools on GNU C17.  Clang 16+ makes implicit
+  # function declarations an error, so downgrade that diagnostic.  On
+  # Darwin, supply ssize_t and uint to host sources that assume Linux
+  # headers.
+  export CFLAGS="${CFLAGS:--O2 -std=gnu17} -Wno-error=implicit-function-declaration"
+  if [ "$(uname -s)" = Darwin ]; then
+    export CFLAGS="${CFLAGS} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
+  fi
 
   export PATH="${PREFIX}/bin:${PATH}"
 
