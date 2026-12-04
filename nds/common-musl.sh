@@ -381,6 +381,11 @@ main() {
   if [ "$(uname -s)" = Darwin ]; then
     export CFLAGS="${CFLAGS} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
     export CXXFLAGS="${CXXFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
+    # macOS declares strsignal as returning char *, while GCC's fallback
+    # declaration uses const char *, which is a hard error in C++.  Tell
+    # configure the declaration is present so system.h omits its own.
+    export gcc_cv_have_decl_strsignal=yes
+    export ac_cv_func_strsignal=yes
   fi
 
   export PATH="${PREFIX}/bin:${PATH}"
