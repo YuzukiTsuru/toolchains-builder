@@ -185,6 +185,15 @@ if [ -n "${XUANTIE_HOST_CONFIGURE_FLAGS}" ]; then
   XUANTIE_CONFIGURE_HOST="${XUANTIE_HOST_CONFIGURE_FLAGS} --with-system-zlib"
 fi
 
+# Xcode ships a gm4 that autoconf cannot use (it rejects --gnu); point
+# autoconf at Homebrew's GNU m4 when it is available.
+if [ "$(uname -s)" = Darwin ] && [ -z "${M4:-}" ] && command -v brew >/dev/null 2>&1; then
+  xuantie_brew_m4="$(brew --prefix m4 2>/dev/null || true)"
+  if [ -n "${xuantie_brew_m4}" ] && [ -x "${xuantie_brew_m4}/bin/m4" ]; then
+    export M4="${xuantie_brew_m4}/bin/m4"
+  fi
+fi
+
 log()  { printf '\n==> [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }

@@ -380,6 +380,7 @@ main() {
   export CFLAGS="${CFLAGS:--O2 -std=gnu17} -Wno-error=implicit-function-declaration"
   if [ "$(uname -s)" = Darwin ]; then
     export CFLAGS="${CFLAGS} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
+    export CXXFLAGS="${CXXFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
   fi
 
   export PATH="${PREFIX}/bin:${PATH}"

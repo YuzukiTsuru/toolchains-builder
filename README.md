@@ -65,6 +65,10 @@ export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$(brew --prefix gawk)/libex
 export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix bc)/bin:$(brew --prefix m4)/bin:$PATH"
 export MAKE="$(brew --prefix make)/libexec/gnubin/make"
 export GNUMAKE="${MAKE}"
+export M4="$(brew --prefix m4)/bin/m4"
+mkdir -p /tmp/toolchain-gnubin
+ln -sf "${M4}" /tmp/toolchain-gnubin/gm4
+export PATH="/tmp/toolchain-gnubin:$PATH"
 ulimit -n 65536 || true
 ```
 

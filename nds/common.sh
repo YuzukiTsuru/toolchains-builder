@@ -308,6 +308,7 @@ main() {
   if [ "$(uname -s)" = Darwin ]; then
     # Supply ssize_t and uint to host sources that assume Linux headers.
     export CFLAGS="${CFLAGS} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
+    export CXXFLAGS="${CXXFLAGS:-} -include ${NDS_SCRIPT_DIR}/compat/darwin.h"
   fi
   if [ -x "${REPO_ROOT}/.sources/host-deps/bin/makeinfo" ]; then
     export PATH="${REPO_ROOT}/.sources/host-deps/bin:${PATH}"

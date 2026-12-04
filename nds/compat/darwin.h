@@ -11,7 +11,13 @@
 
 #include <sys/types.h>
 
-#if !defined(__cplusplus)
+#if defined(__cplusplus)
+/* GCC's system.h includes safe-ctype.h, which defines toupper/tolower and
+   friends as poison macros.  libc++'s <locale> declares member functions
+   with those names, so parse the C++ headers that pull it in first.  */
+#include <map>
+#include <vector>
+#else
 typedef unsigned int uint;
 #endif
 
