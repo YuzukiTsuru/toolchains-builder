@@ -362,11 +362,11 @@ XUANTIE_BINUTILS_REF=xuantie-binutils-gdb-2.42 \
 ### CI
 
 `.github/workflows/xuantie-toolchain.yml` mirrors the nds workflow. It builds
-`xuantie64-elf-v3.4.1` by default on `linux-x86_64` (`ubuntu-22.04`),
-`linux-arm64` (`ubuntu-22.04-arm`) and `macos-arm64` (`macos-15`) on pushes
-that touch `xuantie/`, and accepts a space-separated `toolchains` list on
-manual dispatch (for example all six names). Every selected toolchain is
-built for all three hosts. Manual runs publish to the
+the glibc and musl variants of V3.4.1 and V2.10.2 by default on
+`linux-x86_64` (`ubuntu-22.04`), `linux-arm64` (`ubuntu-22.04-arm`) and
+`macos-arm64` (`macos-15`) on pushes that touch `xuantie/`, and accepts a
+space-separated `toolchains` list on manual dispatch (for example all six
+names). Every selected toolchain is built for all three hosts. Manual runs publish to the
 rolling `xuantie-latest` release by default; tags named `xuantie-*` publish
 to that tag. The release contains the `<toolchain>-<host>.tar.zst` packages,
 their SHA-256 files, per-toolchain/host JSON metadata and a merged
