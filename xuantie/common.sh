@@ -32,7 +32,7 @@
 #   XUANTIE_BUILD_ROOT    build tree (default: <repo>/build)
 #   XUANTIE_OUTPUT_DIR    install root (default: <repo>/output)
 #   XUANTIE_PREFIX        override the per-toolchain install prefix
-#   XUANTIE_MAKE_JOBS     parallel make jobs (default: nproc)
+#   XUANTIE_MAKE_JOBS     parallel make jobs (default: CPU count)
 #   XUANTIE_KEEP_BUILD    0 removes the build tree after install (default: 1)
 #   XUANTIE_CLEAN         1 removes the build tree and install prefix first (default: 0)
 #   XUANTIE_DOWNLOAD_PREREQ
@@ -71,12 +71,34 @@ for var in TOOLCHAIN_NAME XUANTIE_LINE XUANTIE_VERSION MAKE_TARGET \
 done
 MULTILIB="${MULTILIB:-1}"
 
-abspath() { realpath -m -- "$1"; }
+# Portable abspath: GNU realpath -m when available, lexical join otherwise.
+abspath() {
+  local resolved
+  if resolved="$(realpath -m -- "$1" 2>/dev/null)"; then
+    printf '%s\n' "${resolved}"
+  else
+    case "$1" in
+      /*) printf '%s\n' "$1" ;;
+      *) printf '%s/%s\n' "${PWD}" "$1" ;;
+    esac
+  fi
+}
+
+# Portable CPU count (nproc is Linux-only).
+xuantie_default_jobs() {
+  if command -v nproc >/dev/null 2>&1; then
+    nproc
+  elif command -v sysctl >/dev/null 2>&1; then
+    sysctl -n hw.ncpu
+  else
+    getconf _NPROCESSORS_ONLN 2>/dev/null || printf '1\n'
+  fi
+}
 
 XUANTIE_REPO_URL="${XUANTIE_REPO_URL:-https://github.com/XUANTIE-RV/xuantie-gnu-toolchain.git}"
 XUANTIE_BUILD_ROOT="$(abspath "${XUANTIE_BUILD_ROOT:-${REPO_ROOT}/build}")"
 XUANTIE_OUTPUT_DIR="$(abspath "${XUANTIE_OUTPUT_DIR:-${REPO_ROOT}/output}")"
-XUANTIE_MAKE_JOBS="${XUANTIE_MAKE_JOBS:-$(nproc)}"
+XUANTIE_MAKE_JOBS="${XUANTIE_MAKE_JOBS:-$(xuantie_default_jobs)}"
 XUANTIE_KEEP_BUILD="${XUANTIE_KEEP_BUILD:-1}"
 XUANTIE_CLEAN="${XUANTIE_CLEAN:-0}"
 XUANTIE_DOWNLOAD_PREREQ="${XUANTIE_DOWNLOAD_PREREQ:-auto}"
@@ -143,13 +165,42 @@ MUSL_SRC="${XUANTIE_SRC_DIR}/${MUSL_SUBDIR}"
 TARGET="riscv${XLEN}-unknown-${TARGET_KIND}"
 XUANTIE_PKG_VERSION="${XUANTIE_PKG_VERSION:-Xuantie-900 ${TARGET_KIND} toolchain V${XUANTIE_VERSION} (custom build)}"
 
+# The config.guess copies in the older vendor submodules report arm64 macOS
+# as arm-apple-darwin.  The vendor Makefile forwards CONFIGURE_HOST to each
+# component configure, so pass the canonical build and host triplets there.
+XUANTIE_HOST_CONFIGURE_FLAGS=""
+case "$(uname -s):$(uname -m)" in
+  Darwin:arm64)
+    xuantie_host_triplet="aarch64-apple-darwin$(uname -r | cut -d. -f1)"
+    XUANTIE_HOST_CONFIGURE_FLAGS="--build=${xuantie_host_triplet} --host=${xuantie_host_triplet}"
+    ;;
+esac
+
+# The bundled zlib in the vendor binutils has an fdopen() macro that newer
+# macOS SDKs also declare in stdio.h, so build against the system zlib.  The
+# vendor Makefile only passes @with_system_zlib@ to GCC/GDB/newlib, so add
+# the option to the flags forwarded to every component configure.
+XUANTIE_CONFIGURE_HOST="--with-system-zlib"
+if [ -n "${XUANTIE_HOST_CONFIGURE_FLAGS}" ]; then
+  XUANTIE_CONFIGURE_HOST="${XUANTIE_HOST_CONFIGURE_FLAGS} --with-system-zlib"
+fi
+
+# Xcode ships a gm4 that autoconf cannot use (it rejects --gnu); point
+# autoconf at Homebrew's GNU m4 when it is available.
+if [ "$(uname -s)" = Darwin ] && [ -z "${M4:-}" ] && command -v brew >/dev/null 2>&1; then
+  xuantie_brew_m4="$(brew --prefix m4 2>/dev/null || true)"
+  if [ -n "${xuantie_brew_m4}" ] && [ -x "${xuantie_brew_m4}/bin/m4" ]; then
+    export M4="${xuantie_brew_m4}/bin/m4"
+  fi
+fi
+
 log()  { printf '\n==> [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 require_tools() {
   local tool
-  for tool in git make tar realpath curl flock gawk sed bison flex python3 patch; do
+  for tool in git make tar curl flock gawk sed bison flex python3 patch; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
   done
 }
@@ -306,21 +357,23 @@ prepare_host_deps() {
       # older GMP/MPFR tarballs.  Build the host libraries as GNU C17.
       local dep_cflags="-O2 -std=gnu17"
 
-      fetch_host_dep_tarball gmp-6.2.1.tar.bz2 "${infra}/gmp-6.2.1.tar.bz2" gmp-6.2.1
-      fetch_host_dep_tarball mpfr-4.1.0.tar.bz2 "${infra}/mpfr-4.1.0.tar.bz2" mpfr-4.1.0
-      fetch_host_dep_tarball mpc-1.2.1.tar.gz "${infra}/mpc-1.2.1.tar.gz" mpc-1.2.1
+      # These releases carry config.guess copies that understand
+      # aarch64-apple-darwin, unlike the versions GCC used to bundle.
+      fetch_host_dep_tarball gmp-6.3.0.tar.bz2 "${infra}/gmp-6.3.0.tar.bz2" gmp-6.3.0
+      fetch_host_dep_tarball mpfr-4.2.2.tar.bz2 "${infra}/mpfr-4.2.2.tar.bz2" mpfr-4.2.2
+      fetch_host_dep_tarball mpc-1.3.1.tar.gz "${infra}/mpc-1.3.1.tar.gz" mpc-1.3.1
 
       if [ ! -f "${p}/lib/libgmp.a" ]; then
-        build_host_dep "${p}/build-gmp.log" gmp-6.2.1 \
-          "CFLAGS='${dep_cflags}' ./configure --prefix='${p}' --disable-shared --enable-static"
+        build_host_dep "${p}/build-gmp.log" gmp-6.3.0 \
+          "CFLAGS='${dep_cflags}' ./configure ${XUANTIE_HOST_CONFIGURE_FLAGS} --prefix='${p}' --disable-shared --enable-static"
       fi
       if [ ! -f "${p}/lib/libmpfr.a" ]; then
-        build_host_dep "${p}/build-mpfr.log" mpfr-4.1.0 \
-          "CFLAGS='${dep_cflags}' ./configure --prefix='${p}' --with-gmp='${p}' --disable-shared --enable-static"
+        build_host_dep "${p}/build-mpfr.log" mpfr-4.2.2 \
+          "CFLAGS='${dep_cflags}' ./configure ${XUANTIE_HOST_CONFIGURE_FLAGS} --prefix='${p}' --with-gmp='${p}' --disable-shared --enable-static"
       fi
       if [ ! -f "${p}/lib/libmpc.a" ]; then
-        build_host_dep "${p}/build-mpc.log" mpc-1.2.1 \
-          "CFLAGS='${dep_cflags}' ./configure --prefix='${p}' --with-gmp='${p}' --with-mpfr='${p}' --disable-shared --enable-static"
+        build_host_dep "${p}/build-mpc.log" mpc-1.3.1 \
+          "CFLAGS='${dep_cflags}' ./configure ${XUANTIE_HOST_CONFIGURE_FLAGS} --prefix='${p}' --with-gmp='${p}' --with-mpfr='${p}' --disable-shared --enable-static"
       fi
 
       # The XuanTie build system forwards --with-libexpat-prefix for this
@@ -335,7 +388,9 @@ prepare_host_deps() {
         fi
         local header
         for header in /usr/include/expat.h /usr/include/expat_external.h; do
-          [ -f "${header}" ] && cp -a -- "${header}" "${p}/include/"
+          if [ -f "${header}" ]; then
+            cp -a -- "${header}" "${p}/include/"
+          fi
         done
       fi
     fi
@@ -398,8 +453,10 @@ build_toolchain() {
   # GCC 14 talks to the vendor backend through __THEAD_VERSION__, which the
   # official XuanTie builds define with -DTHEAD_VERSION_NUMBER=<version>.
   # Host GCC 15 defaults to C23, which turns long-standing binutils/readline
-  # constructs into hard errors; keep the host tools on GNU C17.
-  export CFLAGS="${CFLAGS:--g -O2} -std=gnu17 -DTHEAD_VERSION_NUMBER=${XUANTIE_VERSION}"
+  # constructs into hard errors; keep the host tools on GNU C17.  Clang 16+
+  # makes implicit function declarations an error in C99 and later, which
+  # trips the older vendor sources on macOS, so keep that a warning.
+  export CFLAGS="${CFLAGS:--g -O2} -std=gnu17 -Wno-error=implicit-function-declaration -DTHEAD_VERSION_NUMBER=${XUANTIE_VERSION}"
   export CXXFLAGS="${CXXFLAGS:--g -O2} -DTHEAD_VERSION_NUMBER=${XUANTIE_VERSION}"
   export GCC_CXXFLAGS_EXTRA="${GCC_CXXFLAGS_EXTRA:-} -DTHEAD_VERSION_NUMBER=${XUANTIE_VERSION}"
 
@@ -416,7 +473,11 @@ build_toolchain() {
     local dep="${XUANTIE_GCC_DEP_LIBS[0]#--with-gcc-dep-libs=}"
     make_args+=("CONFIGURE_GCC_DEP_LIBS=--with-gmp=${dep} --with-mpfr=${dep} --with-mpc=${dep} --with-libexpat-prefix=${dep} --with-libmpfr-prefix=${dep} --with-libgmp-prefix=${dep}")
   fi
-  ( cd "${BUILD_DIR}" && make -j"${XUANTIE_MAKE_JOBS}" "${make_args[@]}" "${MAKE_TARGET}" )
+  if [ -n "${XUANTIE_CONFIGURE_HOST}" ]; then
+    make_args+=("CONFIGURE_HOST=${XUANTIE_CONFIGURE_HOST}")
+  fi
+  ( cd "${BUILD_DIR}" && \
+      make -j"${XUANTIE_MAKE_JOBS}" ${make_args[@]+"${make_args[@]}"} "${MAKE_TARGET}" )
 }
 
 write_toolchain_info() {

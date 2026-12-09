@@ -89,26 +89,38 @@ jobs:
             esac
           done
 
-          json="$(printf '%s\n' ${selected} | jq -R -s -c 'split("\n") | map(select(length > 0))')"
-          echo "matrix={\"toolchain\":${json}}" >> "${GITHUB_OUTPUT}"
+          # Host platforms shipped for every selected toolchain.  The host
+          # slug is part of the artifact and manifest entry names.
+          platforms='[
+            {"host": "linux-x86_64", "os": "ubuntu-22.04"},
+            {"host": "linux-arm64", "os": "ubuntu-22.04-arm"},
+            {"host": "macos-arm64", "os": "macos-15"}
+          ]'
+          tools="$(printf '%s\n' ${selected} | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          matrix="$(jq -n -c --argjson tools "${tools}" --argjson platforms "${platforms}" \
+            '{include: [$tools[] as $t | $platforms[] | {toolchain: $t, host: .host, os: .os}]}')"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
 
   build:
-    name: Build ${{ matrix.toolchain }}
+    name: Build ${{ matrix.toolchain }} (${{ matrix.host }})
     needs: prepare
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
-      XUANTIE_BUILD_ROOT: ${{ github.workspace }}/build
-      XUANTIE_OUTPUT_DIR: ${{ github.workspace }}/output
+      HOST_SLUG: ${{ matrix.host }}
       XUANTIE_KEEP_BUILD: "0"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Free disk space
+        if: runner.os == 'Linux'
         run: |
           sudo rm -rf \
             /usr/local/lib/android \
@@ -120,7 +132,8 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - name: Install build dependencies
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -128,26 +141,119 @@ jobs:
             libexpat1-dev libgmp-dev libmpc-dev libmpfr-dev libncurses-dev \
             libtool m4 patch patchutils python3 texinfo wget zlib1g-dev zstd
 
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install \
+            autoconf automake bc bison flex gawk gperf gnu-sed libtool \
+            patchutils texinfo make flock zstd
+          # glibc requires GNU make 4; Xcode ships 3.81.  bison/flex/bc/m4
+          # are keg-only, and gawk/gnu-sed/make need their gnubin directories
+          # so the build picks up GNU awk/sed/make instead of the BSD tools.
+          {
+            brew --prefix make | sed 's|$|/libexec/gnubin|'
+            brew --prefix gnu-sed | sed 's|$|/libexec/gnubin|'
+            brew --prefix gawk | sed 's|$|/libexec/gnubin|'
+            brew --prefix bison | sed 's|$|/bin|'
+            brew --prefix flex | sed 's|$|/bin|'
+            brew --prefix bc | sed 's|$|/bin|'
+            brew --prefix m4 | sed 's|$|/bin|'
+          } >> "${GITHUB_PATH}"
+          echo "MAKE=$(brew --prefix make)/libexec/gnubin/make" >> "${GITHUB_ENV}"
+          echo "GNUMAKE=$(brew --prefix make)/libexec/gnubin/make" >> "${GITHUB_ENV}"
+          # Autoconf prefers gm4; Xcode's gm4 rejects --gnu.  Point it and
+          # the M4 variable at Homebrew's GNU m4.
+          echo "M4=$(brew --prefix m4)/bin/m4" >> "${GITHUB_ENV}"
+          mkdir -p "${RUNNER_TEMP}/bin"
+          ln -sf "$(brew --prefix m4)/bin/m4" "${RUNNER_TEMP}/bin/gm4"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
       - name: Show host toolchain
         run: |
-          gcc --version | head -n 1
-          ld --version | head -n 1
-          nproc
+          cc --version | head -n 1
+          if [ "${RUNNER_OS}" = macOS ]; then
+            ld -v 2>&1 | head -n 1 || true
+          else
+            ld --version | head -n 1
+          fi
+          nproc 2>/dev/null || sysctl -n hw.ncpu
+
+      - name: Create case-sensitive build volume
+        if: runner.os == 'macOS'
+        run: |
+          # glibc emits both .os and .oS objects; the default APFS volume on
+          # the runner is case-insensitive, so build on a case-sensitive
+          # sparse image instead.
+          image="${RUNNER_TEMP}/cs-build.sparseimage"
+          mount="${RUNNER_TEMP}/cs-root"
+          rm -f "${image}"
+          mkdir -p "${mount}"
+          # hdiutil occasionally fails with "Resource busy" on shared runners.
+          for attempt in 1 2 3 4 5; do
+            rm -f "${image}"
+            if hdiutil create -type SPARSE -fs "Case-sensitive APFS" -size 60g \
+                 -volname cs-build "${image}"; then
+              break
+            fi
+            sleep $((attempt * 5))
+          done
+          [ -f "${image}" ] || { echo "failed to create disk image" >&2; exit 1; }
+          hdiutil attach "${image}" -mountpoint "${mount}" -nobrowse -noautoopen
+          df -h "${mount}"
 
       - name: Build ${{ matrix.toolchain }}
-        run: ./xuantie/build-${{ matrix.toolchain }}.sh
+        run: |
+          if [ "${RUNNER_OS}" = macOS ]; then
+            # The default open-file limit is too low for parallel builds.
+            ulimit -n 65536 || true
+            # glibc emits .os/.oS, and the Linux UAPI headers contain
+            # case-colliding names, so keep sources, build tree and output
+            # on the case-sensitive volume.
+            cs="${RUNNER_TEMP}/cs-root"
+            line="$(sed -n 's/^XUANTIE_LINE=//p' "xuantie/build-${{ matrix.toolchain }}.sh")"
+            [ -n "${line}" ] || { echo "cannot determine XUANTIE_LINE" >&2; exit 1; }
+            export XUANTIE_SRC_DIR="${cs}/sources/xuantie-gnu-toolchain-${line}"
+            export XUANTIE_BUILD_ROOT="${cs}/build"
+            export XUANTIE_OUTPUT_DIR="${cs}/output"
+            export XUANTIE_HOST_DEPS_PREFIX="${cs}/host-deps"
+          else
+            export XUANTIE_OUTPUT_DIR="${GITHUB_WORKSPACE}/output"
+          fi
+          echo "XUANTIE_OUTPUT_DIR=${XUANTIE_OUTPUT_DIR}" >> "${GITHUB_ENV}"
+          set +e
+          ./xuantie/build-${{ matrix.toolchain }}.sh 2>&1 | tee "${RUNNER_TEMP}/build.log"
+          status=${PIPESTATUS[0]}
+          exit "${status}"
+
+      - name: Save build log tail
+        if: failure()
+        run: tail -n 2000 "${RUNNER_TEMP}/build.log" > "${RUNNER_TEMP}/build-tail.txt" || true
+
+      - name: Upload build log tail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.toolchain }}-${{ matrix.host }}-log-tail
+          path: ${{ runner.temp }}/build-tail.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Package toolchain
         run: |
-          cd output
-          artifact="${{ matrix.toolchain }}.tar.zst"
-          tar --zstd -cf "${artifact}" "${{ matrix.toolchain }}"
-          sha256sum "${artifact}" > "${artifact}.sha256"
+          cd "${XUANTIE_OUTPUT_DIR}"
+          artifact="${{ matrix.toolchain }}-${HOST_SLUG}.tar.zst"
+          if [ "${RUNNER_OS}" = macOS ]; then
+            gtar --zstd -cf "${artifact}" "${{ matrix.toolchain }}"
+            shasum -a 256 "${artifact}" > "${artifact}.sha256"
+          else
+            tar --zstd -cf "${artifact}" "${{ matrix.toolchain }}"
+            sha256sum "${artifact}" > "${artifact}.sha256"
+          fi
           ls -lh
 
       - name: Write toolchain metadata
         run: |
-          cd output
+          cd "${XUANTIE_OUTPUT_DIR}"
           name="${{ matrix.toolchain }}"
           info="${name}/toolchain-info.txt"
 
@@ -169,12 +275,13 @@ jobs:
           newlib_commit="$(field newlib_commit)"
           musl_commit="$(field musl_commit)"
 
-          artifact="${name}.tar.zst"
+          artifact="${name}-${HOST_SLUG}.tar.zst"
           sha256="$(cut -d ' ' -f 1 "${artifact}.sha256")"
-          size="$(stat -c %s "${artifact}")"
+          size="$(wc -c < "${artifact}" | tr -d ' ')"
 
           jq -n \
             --arg name "${name}" \
+            --arg host "${HOST_SLUG}" \
             --arg version "${version}" \
             --arg target "${target}" \
             --arg arch "${arch}" \
@@ -193,7 +300,7 @@ jobs:
             --arg file "${artifact}" \
             --arg sha256 "${sha256}" \
             --argjson size "${size}" \
-            '{name: $name, version: $version, target: $target, arch: $arch,
+            '{name: $name, host: $host, version: $version, target: $target, arch: $arch,
               abi: $abi, tune: $tune, multilib: $multilib, libc: $libc,
               source: $source, system_ref: $system_ref,
               gcc_commit: $gcc_commit, binutils_commit: $binutils_commit,
@@ -201,14 +308,23 @@ jobs:
               newlib_commit: $newlib_commit, musl_commit: $musl_commit,
               file: $file, sha256: $sha256, size: $size}
               | with_entries(select(.value != ""))' \
-            > "${name}.json"
-          cat "${name}.json"
+            > "${name}-${HOST_SLUG}.json"
+          cat "${name}-${HOST_SLUG}.json"
 
       - name: Verify packaged toolchain
         run: |
-          artifact="${{ matrix.toolchain }}.tar.zst"
-          tmpdir="$(mktemp -d)"
-          tar --zstd -xf "output/${artifact}" -C "${tmpdir}"
+          artifact="${{ matrix.toolchain }}-${HOST_SLUG}.tar.zst"
+          if [ "${RUNNER_OS}" = macOS ]; then
+            base="${RUNNER_TEMP}/cs-root"
+          else
+            base="${RUNNER_TEMP}"
+          fi
+          tmpdir="$(mktemp -d "${base}/verify.XXXXXX")"
+          if [ "${RUNNER_OS}" = macOS ]; then
+            gtar --zstd -xf "${XUANTIE_OUTPUT_DIR}/${artifact}" -C "${tmpdir}"
+          else
+            tar --zstd -xf "${XUANTIE_OUTPUT_DIR}/${artifact}" -C "${tmpdir}"
+          fi
 
           gcc_bin="$(find "${tmpdir}/${{ matrix.toolchain }}/bin" -maxdepth 1 -name '*-gcc' | head -n 1)"
           "${gcc_bin}" --version
@@ -217,10 +333,24 @@ jobs:
           file "${tmpdir}/hello"
           rm -rf "${tmpdir}"
 
+      - name: Collect toolchain artifacts
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p output
+          cp -a "${XUANTIE_OUTPUT_DIR}"/*.tar.zst \
+                "${XUANTIE_OUTPUT_DIR}"/*.sha256 \
+                "${XUANTIE_OUTPUT_DIR}"/*.json output/
+
+      - name: Detach case-sensitive build volume
+        if: always() && runner.os == 'macOS'
+        run: |
+          hdiutil detach "${RUNNER_TEMP}/cs-root" -force || true
+          rm -f "${RUNNER_TEMP}/cs-build.sparseimage" || true
+
       - name: Upload toolchain
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.toolchain }}
+          name: ${{ matrix.toolchain }}-${{ matrix.host }}
           path: |
             output/*.tar.zst
             output/*.sha256
@@ -247,6 +377,18 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift
+          sudo apt-get clean
+          df -h /
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -283,15 +425,21 @@ jobs:
 
           jq -s '.' artifacts/*.json > new-entries.json
           if [ -f old-manifest/manifest.json ]; then
-            jq -s '((.[0].toolchains // []) + .[1]) | group_by(.name) | map(last)' \
-              old-manifest/manifest.json new-entries.json > entries.json
+            # Entries published before host-specific artifacts existed were
+            # all Linux x86_64 builds.
+            jq -s '
+              ((.[0].toolchains // [])
+                | map(if has("host") then . else . + {host: "linux-x86_64"} end)) as $old
+              | (($old + .[1]) | sort_by(.name, .host)
+                | group_by([.name, .host]) | map(last))
+            ' old-manifest/manifest.json new-entries.json > entries.json
           else
             cp new-entries.json entries.json
           fi
 
           url_prefix="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
           jq -n \
-            --arg schema "1" \
+            --arg schema "2" \
             --arg generated "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
             --arg repo "${GITHUB_REPOSITORY}" \
             --arg tag "${RELEASE_TAG}" \
@@ -308,7 +456,7 @@ jobs:
               upstream: {
                 repository: "https://github.com/XUANTIE-RV/xuantie-gnu-toolchain"
               },
-              toolchains: ($entries[0] | sort_by(.name) | map(. + {url: ($url_prefix + "/" + .file)}))
+              toolchains: ($entries[0] | sort_by(.name, .host) | map(. + {url: ($url_prefix + "/" + .file)}))
             }' > artifacts/manifest.json
           cat artifacts/manifest.json
 
