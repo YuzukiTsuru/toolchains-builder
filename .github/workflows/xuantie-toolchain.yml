@@ -145,13 +145,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install \
-            autoconf automake bc bison flex gawk gperf gnu-sed libtool \
+            autoconf automake bc bison coreutils flex gawk gperf gnu-sed libtool \
             patchutils texinfo make flock zstd
           # glibc requires GNU make 4; Xcode ships 3.81.  bison/flex/bc/m4
           # are keg-only, and gawk/gnu-sed/make need their gnubin directories
           # so the build picks up GNU awk/sed/make instead of the BSD tools.
           {
             brew --prefix make | sed 's|$|/libexec/gnubin|'
+            brew --prefix coreutils | sed 's|$|/libexec/gnubin|'
             brew --prefix gnu-sed | sed 's|$|/libexec/gnubin|'
             brew --prefix gawk | sed 's|$|/libexec/gnubin|'
             brew --prefix bison | sed 's|$|/bin|'

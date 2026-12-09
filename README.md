@@ -57,10 +57,11 @@ On macOS, install the Xcode command line tools and the Homebrew packages the
 build needs. glibc requires GNU make 4, while Xcode ships 3.81:
 
 ```sh
-brew install autoconf automake bc bison flex gawk gperf gnu-sed libtool \
-  patchutils texinfo make flock zstd
+brew install autoconf automake bc bison coreutils flex gawk gperf gnu-sed \
+  libtool patchutils texinfo make flock zstd
 
 export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
 export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$(brew --prefix gawk)/libexec/gnubin:$PATH"
 export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix bc)/bin:$(brew --prefix m4)/bin:$PATH"
 export MAKE="$(brew --prefix make)/libexec/gnubin/make"
