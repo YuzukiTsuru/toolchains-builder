@@ -105,8 +105,7 @@ jobs:
           # slug is part of the artifact and manifest entry names.
           platforms='[
             {"host": "linux-x86_64", "os": "ubuntu-22.04"},
-            {"host": "linux-arm64", "os": "ubuntu-22.04-arm"},
-            {"host": "macos-arm64", "os": "macos-15"}
+            {"host": "linux-arm64", "os": "ubuntu-22.04-arm"}
           ]'
           tools="$(printf '%s\n' ${selected} | jq -R -s -c 'split("\n") | map(select(length > 0))')"
           matrix="$(jq -n -c --argjson tools "${tools}" --argjson platforms "${platforms}" \

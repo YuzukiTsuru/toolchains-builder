@@ -40,7 +40,8 @@ options and a GDB with the simulator enabled. It installs to
 ### Requirements
 
 Linux x86_64, Linux arm64 and macOS arm64 (Apple Silicon) are supported
-hosts; the CI matrix builds on Ubuntu 22.04, Ubuntu 22.04 arm64 and macOS 15.
+hosts; the CI matrix builds on Ubuntu 22.04 and Ubuntu 22.04 arm64.  macOS
+builds are supported locally (see below) but are not run in CI.
 Newer hosts may compile the toolchain sources with stricter defaults; if you
 hit that, build inside an Ubuntu 22.04 container.
 
@@ -159,10 +160,9 @@ NDS_KEEP_BUILD=0 \
 ### CI
 
 `.github/workflows/nds-toolchain.yml` builds
-`nds32le-linux-glibc-v5d` by default on three hosts: `ubuntu-22.04`
-(`linux-x86_64`), `ubuntu-22.04-arm` (`linux-arm64`) and `macos-15`
-(`macos-arm64`). The other scripts stay available and can be selected
-manually. It runs on pushes that touch `nds/`, on pull requests, and on
+`nds32le-linux-glibc-v5d` by default on two hosts: `ubuntu-22.04`
+(`linux-x86_64`) and `ubuntu-22.04-arm` (`linux-arm64`). The other scripts
+stay available and can be selected manually. It runs on pushes that touch `nds/`, on pull requests, and on
 manual dispatch:
 
 - `branch`: upstream branch or tag to build (default
@@ -173,7 +173,7 @@ manual dispatch:
 - `release_tag`: release to publish (default `nds-latest`; empty = build
   artifacts only)
 
-Every selected toolchain is built for all three hosts. Each job uploads a
+Every selected toolchain is built for both hosts. Each job uploads a
 `zstd` tarball named
 `<toolchain>-<branch>-<host>.tar.zst`, its SHA-256 and a per-host metadata
 JSON as workflow artifacts.
@@ -364,10 +364,10 @@ XUANTIE_BINUTILS_REF=xuantie-binutils-gdb-2.42 \
 
 `.github/workflows/xuantie-toolchain.yml` mirrors the nds workflow. It builds
 the glibc and musl variants of V3.4.1 and V2.10.2 by default on
-`linux-x86_64` (`ubuntu-22.04`), `linux-arm64` (`ubuntu-22.04-arm`) and
-`macos-arm64` (`macos-15`) on pushes that touch `xuantie/`, and accepts a
-space-separated `toolchains` list on manual dispatch (for example all six
-names). Every selected toolchain is built for all three hosts. Manual runs publish to the
+`linux-x86_64` (`ubuntu-22.04`) and `linux-arm64` (`ubuntu-22.04-arm`) on
+pushes that touch `xuantie/`, and accepts a space-separated `toolchains`
+list on manual dispatch (for example all six names). Every selected
+toolchain is built for both hosts. Manual runs publish to the
 rolling `xuantie-latest` release by default; tags named `xuantie-*` publish
 to that tag. The release contains the `<toolchain>-<host>.tar.zst` packages,
 their SHA-256 files, per-toolchain/host JSON metadata and a merged
